@@ -126,19 +126,19 @@ public record EchoLoadTestConfig(
         private int port = DEFAULT_PORT;
 
         /** 目标连接数。 */
-        private int clients = 1000;
+        private int clients = 1024;
 
         /** 运行时长（秒）。 */
         private long durationSeconds = 60;
 
         /** 每秒建连数。 */
-        private int connectRate = 1000;
+        private int connectRate = 1024;
 
         /** 最大并发建连数。 */
-        private int maxPendingConnects = 1000;
+        private int maxPendingConnects = 1024;
 
         /** 请求间隔（毫秒）。 */
-        private long intervalMillis = 1000;
+        private long intervalMillis = 1024;
 
         /** 随机报文最小长度。 */
         private int minMessageSize = 16;
