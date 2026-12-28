@@ -28,7 +28,9 @@
 
 遵循 `.editorconfig`：使用 UTF-8、LF 行尾、Java 四空格缩进，Java 单行不超过 120 个字符。类名使用 `UpperCamelCase`，方法和变量使用 `lowerCamelCase`，常量使用 `UPPER_SNAKE_CASE`。包名保持小写并置于 `org.example.simple` 下。公共 API 的用途或约定不明显时，应添加中文 Javadoc。新增弃用警告应直接解决，不要大范围抑制。
 
-注意：Java代码编写必须有完善的类、方法、业务功能注释。
+注意：
+1. Java代码编写必须有完善的类、方法、业务功能注释。
+2. git提交需要详细功能点，123列出来
 
 ## 测试指南
 

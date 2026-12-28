@@ -16,8 +16,12 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -27,6 +31,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -49,6 +55,8 @@ class HttpClientsTest {
     Path temporaryDirectory;
 
     private HttpServer server;
+    private ExecutorService serverWorkers;
+    private Thread clientEvictor;
     private String baseUrl;
     private final Set<Integer> remotePorts = ConcurrentHashMap.newKeySet();
     private CountDownLatch blockingRequestStarted;
@@ -60,6 +68,9 @@ class HttpClientsTest {
         blockingRequestStarted = new CountDownLatch(1);
         releaseBlockingRequest = new CountDownLatch(1);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // 阻塞端点与后续的正常请求需要同时由服务端处理。
+        serverWorkers = Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(serverWorkers);
         server.createContext("/echo", this::echo);
         server.createContext("/status", exchange -> respond(exchange, 422, "处理失败"));
         server.createContext("/empty", exchange -> {
@@ -88,14 +99,18 @@ class HttpClientsTest {
         });
         server.start();
         baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        HttpClients.configure(HttpClientConfig.defaults());
+        clientEvictor = configureAndFindEvictor(HttpClientConfig.defaults());
     }
 
     @AfterEach
     void closeResources() {
+        releaseBlockingRequest.countDown();
         HttpClients.shutdown();
         if (server != null) {
             server.stop(0);
+        }
+        if (serverWorkers != null) {
+            serverWorkers.close();
         }
     }
 
@@ -384,19 +399,18 @@ class HttpClientsTest {
         assertNotEquals(firstPort, secondPort);
     }
 
+    /** 按实例检查回收线程，避免其他 HTTP 客户端影响计数。 */
     @Test
     void reconfigurationAndShutdownDoNotLeakIdleConnectionEvictor() throws Exception {
-        assertTrue(awaitIdleConnectionEvictorCount(1, Duration.ofSeconds(2)));
-
-        HttpClients.configure(HttpClientConfig.builder()
+        Thread replacement = configureAndFindEvictor(HttpClientConfig.builder()
             .connectionPoolConfig(HttpConnectionPoolConfig.builder()
                 .idleEvictionTimeout(Duration.ofSeconds(1))
                 .build())
             .build());
 
-        assertTrue(awaitIdleConnectionEvictorCount(1, Duration.ofSeconds(2)));
+        assertTrue(clientEvictor.join(Duration.ofSeconds(3)));
         HttpClients.shutdown();
-        assertTrue(awaitIdleConnectionEvictorCount(0, Duration.ofSeconds(2)));
+        assertTrue(replacement.join(Duration.ofSeconds(3)));
     }
 
     @Test
@@ -425,25 +439,140 @@ class HttpClientsTest {
         assertEquals(200, HttpClients.get(baseUrl + "/echo").statusCode());
     }
 
+    /** 慢请求占用旧池的唯一连接时，新请求即可使用新池的连接。 */
     @Test
-    void reconfigurationWaitsForActiveRequestBeforeReplacingRuntime() throws Exception {
+    void reconfigurationPublishesNewPoolBeforeActiveRequestCompletes() throws Exception {
+        HttpClientConfig config = HttpClientConfig.builder()
+            .connectionPoolConfig(HttpConnectionPoolConfig.builder()
+                .maxTotalConnections(1)
+                .maxConnectionsPerRoute(1)
+                .build())
+            .build();
+        Thread previous = configureAndFindEvictor(config);
+        HttpRequestData blocking = blockingRequest();
         CompletableFuture<HttpResponseData> request = CompletableFuture.supplyAsync(
-            () -> HttpClients.get(baseUrl + "/blocking"));
-        assertTrue(blockingRequestStarted.await(2, TimeUnit.SECONDS));
+            () -> HttpClients.execute(blocking));
+        try {
+            assertTrue(blockingRequestStarted.await(3, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(() -> HttpClients.configure(config)).get(3, TimeUnit.SECONDS);
+            assertEquals(200, CompletableFuture.supplyAsync(() -> HttpClients.get(baseUrl + "/echo"))
+                .get(3, TimeUnit.SECONDS).statusCode());
+            assertFalse(request.isDone());
+            assertTrue(previous.isAlive());
+            assertEquals(2, remotePorts.size());
+        } finally {
+            releaseBlockingRequest.countDown();
+        }
+        assertEquals("解除阻塞", request.get(3, TimeUnit.SECONDS).bodyAsString());
+        assertTrue(previous.join(Duration.ofSeconds(3)));
+    }
 
-        CompletableFuture<Void> reconfiguration = CompletableFuture.runAsync(
-            () -> HttpClients.configure(HttpClientConfig.builder()
-                .connectTimeout(Duration.ofSeconds(1))
-                .responseTimeout(Duration.ofSeconds(2))
-                .build()));
+    /** 关闭立即停止准入，旧请求转换失败后仍会触发旧池回收。 */
+    @Test
+    void shutdownRejectsNewRequestsAndDrainsFailedRequest() throws Exception {
+        HttpRequestData blocking = blockingRequest();
+        CompletableFuture<HttpErrorType> request = CompletableFuture.supplyAsync(
+            () -> assertThrows(HttpClientException.class, () -> HttpClients.executeJson(blocking, SamplePayload.class))
+                .getErrorType());
+        try {
+            assertTrue(blockingRequestStarted.await(3, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(HttpClients::shutdown).get(3, TimeUnit.SECONDS);
+            HttpClientException rejected = assertThrows(HttpClientException.class,
+                () -> HttpClients.get(baseUrl + "/echo"));
+            assertEquals(HttpErrorType.CLIENT_CLOSED, rejected.getErrorType());
+            assertFalse(request.isDone());
+            assertTrue(clientEvictor.isAlive());
+        } finally {
+            releaseBlockingRequest.countDown();
+        }
+        assertEquals(HttpErrorType.JSON_CONVERSION, request.get(3, TimeUnit.SECONDS));
+        assertTrue(clientEvictor.join(Duration.ofSeconds(3)));
+    }
 
-        assertThrows(TimeoutException.class, () -> reconfiguration.get(100, TimeUnit.MILLISECONDS));
-        assertFalse(reconfiguration.isDone());
-        releaseBlockingRequest.countDown();
+    /** 上传流关闭回调可同步切换或关闭客户端，外层请求仍能返回。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void uploadCloseCallbackCanChangeClientLifecycle(boolean configure) throws Exception {
+        AtomicBoolean called = new AtomicBoolean();
+        var stream = new ByteArrayInputStream(new byte[] {1, 2, 3}) {
+            @Override
+            public void close() throws IOException {
+                if (called.compareAndSet(false, true)) {
+                    if (configure) {
+                        HttpClients.configure(HttpClientConfig.defaults());
+                    } else {
+                        HttpClients.shutdown();
+                    }
+                }
+                super.close();
+            }
+        };
+        var body = new MultipartRequestBody(Map.of(), List.of(),
+            List.of(new MultipartStreamPart("file", stream, "file.bin", "application/octet-stream")));
+        assertEquals(200, CompletableFuture.supplyAsync(() -> HttpClients.post(baseUrl + "/echo", body))
+            .get(3, TimeUnit.SECONDS).statusCode());
+        assertTrue(called.get());
+        assertTrue(clientEvictor.join(Duration.ofSeconds(3)));
+        if (configure) {
+            assertEquals(200, HttpClients.get(baseUrl + "/echo").statusCode());
+        } else {
+            HttpClientException rejected = assertThrows(HttpClientException.class,
+                () -> HttpClients.get(baseUrl + "/echo"));
+            assertEquals(HttpErrorType.CLIENT_CLOSED, rejected.getErrorType());
+        }
+    }
 
-        assertEquals("解除阻塞", request.get(2, TimeUnit.SECONDS).bodyAsString());
-        reconfiguration.get(2, TimeUnit.SECONDS);
-        assertEquals(200, HttpClients.get(baseUrl + "/echo").statusCode());
+    /** 交错执行多次切换和关闭，验证老请求完成后各代连接池均可回收。 */
+    @Test
+    void concurrentLifecycleChangesRetireAllPoolsAfterRequestsDrain() throws Exception {
+        Set<Thread> unrelated = idleConnectionEvictors();
+        unrelated.remove(clientEvictor);
+        HttpRequestData blocking = blockingRequest();
+        CompletableFuture<HttpResponseData> request = CompletableFuture.supplyAsync(
+            () -> HttpClients.execute(blocking));
+        Set<Thread> observed;
+        try {
+            assertTrue(blockingRequestStarted.await(3, TimeUnit.SECONDS));
+            HttpClientConfig config = HttpClientConfig.defaults();
+            CompletableFuture<Void> traffic = CompletableFuture.runAsync(this::sendRequestsDuringChanges);
+            CompletableFuture<?>[] changes = IntStream.range(0, 24)
+                .mapToObj(index -> CompletableFuture.runAsync(() -> {
+                    if (index % 3 == 0) {
+                        HttpClients.shutdown();
+                    } else {
+                        HttpClients.configure(config);
+                    }
+                }))
+                .toArray(CompletableFuture<?>[]::new);
+            CompletableFuture.allOf(changes).get(5, TimeUnit.SECONDS);
+            traffic.get(5, TimeUnit.SECONDS);
+            observed = idleConnectionEvictors();
+            observed.removeAll(unrelated);
+            assertTrue(observed.contains(clientEvictor));
+            HttpClients.shutdown();
+        } finally {
+            releaseBlockingRequest.countDown();
+        }
+        assertEquals(200, request.get(3, TimeUnit.SECONDS).statusCode());
+        for (Thread evictor : observed) {
+            assertTrue(evictor.join(Duration.ofSeconds(3)));
+        }
+    }
+
+    /** 并发切换期间只接受正常响应或已关闭状态，传输失败表明连接池可能提前被关闭。 */
+    private void sendRequestsDuringChanges() {
+        for (int index = 0; index < 32; index++) {
+            try {
+                assertEquals(200, HttpClients.get(baseUrl + "/echo").statusCode());
+            } catch (HttpClientException exception) {
+                assertEquals(HttpErrorType.CLIENT_CLOSED, exception.getErrorType());
+            }
+        }
+    }
+
+    /** 延长慢请求读取超时，让测试可通过闩锁控制完成时机。 */
+    private HttpRequestData blockingRequest() {
+        return HttpRequestData.get(baseUrl + "/blocking").timeout(Duration.ofSeconds(15)).build();
     }
 
     private void echo(HttpExchange exchange) throws IOException {
@@ -467,20 +596,19 @@ class HttpClientsTest {
         exchange.close();
     }
 
-    private boolean awaitIdleConnectionEvictorCount(int expectedCount, Duration timeout)
-        throws InterruptedException {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        do {
-            long count = Thread.getAllStackTraces().keySet().stream()
-                .filter(Thread::isAlive)
-                .filter(thread -> thread.getName().startsWith("idle-connection-evictor"))
-                .count();
-            if (count == expectedCount) {
-                return true;
-            }
-            Thread.sleep(20);
-        } while (System.nanoTime() < deadline);
-        return false;
+    /** 找到本次构建客户端时启动的回收线程，供测试等待该实例释放。 */
+    private static Thread configureAndFindEvictor(HttpClientConfig config) {
+        Set<Thread> previous = idleConnectionEvictors();
+        HttpClients.configure(config);
+        return idleConnectionEvictors().stream().filter(thread -> !previous.contains(thread)).findFirst().orElseThrow();
+    }
+
+    /** 获取当前存活的 Apache 客户端回收线程。 */
+    private static Set<Thread> idleConnectionEvictors() {
+        return Thread.getAllStackTraces().keySet().stream()
+            .filter(Thread::isAlive)
+            .filter(thread -> thread.getName().startsWith("idle-connection-evictor"))
+            .collect(Collectors.toSet());
     }
 
     /**
