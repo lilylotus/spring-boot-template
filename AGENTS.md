@@ -28,6 +28,8 @@
 
 遵循 `.editorconfig`：使用 UTF-8、LF 行尾、Java 四空格缩进，Java 单行不超过 120 个字符。类名使用 `UpperCamelCase`，方法和变量使用 `lowerCamelCase`，常量使用 `UPPER_SNAKE_CASE`。包名保持小写并置于 `org.example.simple` 下。公共 API 的用途或约定不明显时，应添加中文 Javadoc。新增弃用警告应直接解决，不要大范围抑制。
 
+注意：Java代码编写必须有完善的类、方法、业务功能注释。
+
 ## 测试指南
 
 测试框架为 JUnit Jupiter（JUnit 5）。测试类按被测单元命名，例如 `MainTest`；测试方法应描述预期行为，例如 `printsExpectedGreeting()`。测试必须可重复执行，且不依赖执行顺序。每次行为变更都应补充或更新测试，提交前运行 `./gradlew test`。
