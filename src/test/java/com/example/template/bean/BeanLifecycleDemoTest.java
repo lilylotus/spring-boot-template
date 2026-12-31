@@ -5,6 +5,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,7 +44,7 @@ class BeanLifecycleDemoTest {
      */
     @Test
     void skipsDemoComponentInDefaultProfile() {
-        try (var context = new AnnotationConfigApplicationContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.getEnvironment().setActiveProfiles("default");
             context.scan(LifecycleDemoBean.class.getPackageName());
 
@@ -58,8 +59,8 @@ class BeanLifecycleDemoTest {
     void predictsTypeWithoutInstantiatingLazyBean() {
         String target = "lazyTypeTarget";
         LifecycleTrace trace = new LifecycleTrace("延迟单例类型查询");
-        try (var context = new AnnotationConfigApplicationContext()) {
-            var factory = context.getDefaultListableBeanFactory();
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            DefaultListableBeanFactory factory = context.getDefaultListableBeanFactory();
             context.registerBean(target, ConditionalTarget.class, () -> {
                 trace.record(target, "constructor", "已创建延迟目标");
                 return new ConditionalTarget();
@@ -85,7 +86,7 @@ class BeanLifecycleDemoTest {
         String consumer = "secondCycleBean";
         LifecycleTrace trace = new LifecycleTrace("属性循环依赖");
         EarlyReferenceObserver observer = new EarlyReferenceObserver(trace, target);
-        try (var context = new AnnotationConfigApplicationContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.getDefaultListableBeanFactory().setAllowCircularReferences(true);
             context.registerBeanDefinition(target, cycleDefinition(consumer));
             context.registerBeanDefinition(consumer, cycleDefinition(target));
@@ -107,7 +108,7 @@ class BeanLifecycleDemoTest {
     void resetsMergedMetadataWhenDefinitionIsRemoved() {
         String target = "definitionResetTarget";
         LifecycleTrace trace = new LifecycleTrace("定义重置");
-        try (var context = new AnnotationConfigApplicationContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.registerBean(target, ConditionalTarget.class);
             context.registerBean(MergedDefinitionObserver.class, () -> new MergedDefinitionObserver(trace, target));
             context.refresh();

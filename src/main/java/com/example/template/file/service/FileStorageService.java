@@ -1,26 +1,26 @@
 package com.example.template.file.service;
 
-import com.example.template.file.entity.FileUpload;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 通用文件上传下载服务，负责文件落盘/落库以及按记录id定位可下载的文件。
+ * 通用文件上传下载服务，负责文件落盘、元数据持久化，以及授权后的下载资源读取。
  */
 public interface FileStorageService {
 
     /**
-     * 保存一次上传：文件落盘，元信息落库。
+     * 保存一次上传，将文件和元信息持久化后向调用方发放下载令牌。
      *
      * @param file 调用方提交的multipart文件，不能为空
-     * @return 已写入数据库的文件记录（含数据库生成的主键id）
+     * @return 下载所需的记录编号和明文令牌，以及展示用文件元信息
      */
-    FileUpload upload(MultipartFile file);
+    FileUploadResult upload(MultipartFile file);
 
     /**
-     * 按文件记录主键id准备一次下载，只有状态为正常的记录才会返回结果。
+     * 对指定记录核对下载令牌和文件状态，再准备根目录内的下载资源。
      *
      * @param id 文件记录主键id
-     * @return 下载所需的文件资源与原始文件名
+     * @param downloadToken 上传成功时发放给该文件的令牌
+     * @return 下载资源与清理后的展示名
      */
-    FileDownloadResult prepareDownload(Long id);
+    FileDownloadResult prepareDownload(Long id, String downloadToken);
 }

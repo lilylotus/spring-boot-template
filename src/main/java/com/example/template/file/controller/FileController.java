@@ -1,22 +1,23 @@
 package com.example.template.file.controller;
 
-import com.example.template.file.entity.FileUpload;
 import com.example.template.file.service.FileDownloadResult;
 import com.example.template.file.service.FileStorageService;
+import com.example.template.file.service.FileUploadResult;
 import com.example.template.response.RestResult;
 import com.example.template.response.RestResultUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.core.io.Resource;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -24,12 +25,13 @@ import org.springframework.web.multipart.MultipartFile;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 通用文件上传下载示例接口，演示如何配合{@code FileStorageService}把文件落盘、落库，
- * 并按文件记录主键id提供下载。
+ * 通用文件上传下载接口。上传发放文件专属令牌，下载将编号和令牌交给存储服务校验。
  */
 @RestController
 @Tag(name = "文件上传下载示例接口", description = "演示通用文件上传/下载能力")
 public class FileController {
+
+    private static final String DOWNLOAD_TOKEN_HEADER = "X-File-Download-Token";
 
     private final FileStorageService fileStorageService;
 
@@ -38,55 +40,45 @@ public class FileController {
     }
 
     /**
-     * 接收一个multipart文件并保存，返回文件记录主键id供后续下载使用。
+     * 接收并保存 multipart 文件，通过禁止缓存的响应发放文件编号和下载令牌。
      *
-     * @param file 调用方提交的multipart文件，字段名固定为file
-     * @return 包含文件记录id的统一成功响应
+     * @param file 字段名为 file 的 multipart 文件，缺失和空文件由存储服务统一拒绝
+     * @return 包含文件编号及明文下载令牌的统一成功响应
      */
     @PostMapping(value = "/api/files/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(summary = "上传文件", description = "保存文件到本地磁盘并记录元信息，返回下载时使用的文件id")
-    public RestResult<FileUploadResponse> upload(
-        @Parameter(description = "待上传的文件") @RequestParam("file") MultipartFile file) {
-        FileUpload saved = fileStorageService.upload(file);
-        return RestResultUtils.success(
-            new FileUploadResponse(saved.getId(), saved.getOriginalName(), saved.getFileSize()));
+    @Operation(summary = "上传文件", description = "保存文件并返回文件编号和仅本次发放的下载令牌")
+    public ResponseEntity<RestResult<FileUploadResponse>> upload(
+        @Parameter(description = "待上传的文件", required = true)
+        @RequestParam(name = "file", required = false) MultipartFile file) {
+        FileUploadResult saved = fileStorageService.upload(file);
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(RestResultUtils.success(
+                new FileUploadResponse(saved.id(), saved.originalName(), saved.size(), saved.downloadToken())));
     }
 
     /**
-     * 按文件记录主键id下载文件，只有状态正常的记录允许下载。
+     * 把记录编号和令牌交给存储服务校验，通过后以禁止嗅探的二进制附件返回。
      *
      * @param id 文件记录主键id
-     * @return 文件二进制内容，响应头携带原始文件名
+     * @param downloadToken 上传发放的文件专属令牌，缺省时由服务统一拒绝
+     * @return 文件二进制内容，响应头携带清理后的文件名
      */
     @GetMapping("/api/files/{id}/download")
-    @Operation(summary = "下载文件", description = "按文件记录id下载，失效状态的记录拒绝下载")
+    @Operation(summary = "下载文件", description = "按文件编号和专属令牌下载，缺少令牌或文件无权访问时返回 404")
     public ResponseEntity<Resource> download(
-        @Parameter(description = "文件记录主键id") @PathVariable Long id) {
-        FileDownloadResult result = fileStorageService.prepareDownload(id);
+        @Parameter(description = "文件记录主键编号", required = true) @PathVariable Long id,
+        @Parameter(description = "上传时返回的文件专属下载令牌", required = true)
+        @RequestHeader(name = DOWNLOAD_TOKEN_HEADER, required = false) String downloadToken) {
+        FileDownloadResult result = fileStorageService.prepareDownload(id, downloadToken);
         ContentDisposition contentDisposition = ContentDisposition.attachment()
             .filename(result.originalName(), StandardCharsets.UTF_8)
             .build();
         return ResponseEntity.ok()
-            .contentType(resolveMediaType(result.contentType()))
+            .cacheControl(CacheControl.noStore())
+            .contentType(MediaType.APPLICATION_OCTET_STREAM)
+            .header("X-Content-Type-Options", "nosniff")
             .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
             .body(result.resource());
-    }
-
-    /**
-     * 把记录中保存的MIME类型字符串解析成{@link MediaType}；缺失或格式不合法时退化成通用二进制流，
-     * 避免因为一条脏数据导致下载接口直接抛异常。
-     *
-     * @param contentType 记录中保存的MIME类型，可能为null
-     * @return 解析后的响应媒体类型
-     */
-    private MediaType resolveMediaType(String contentType) {
-        if (!StringUtils.hasText(contentType)) {
-            return MediaType.APPLICATION_OCTET_STREAM;
-        }
-        try {
-            return MediaType.parseMediaType(contentType);
-        } catch (IllegalArgumentException e) {
-            return MediaType.APPLICATION_OCTET_STREAM;
-        }
     }
 }

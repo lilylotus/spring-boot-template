@@ -7,7 +7,7 @@ import java.time.LocalDateTime;
 
 /**
  * 通用文件上传记录表对应的实体，一次成功上传对应一条记录；下载接口按{@link #id}查询本记录，
- * 结合{@link #status}判断能否下载，再用{@link #storedName}定位磁盘上的物理文件。
+ * 核对下载令牌摘要与状态后，再用{@link #storedName}定位磁盘文件。
  */
 @TableName("file_upload")
 public class FileUpload {
@@ -16,7 +16,7 @@ public class FileUpload {
     @TableId
     private Long id;
 
-    /** 原始文件名(调用方上传时提交的文件名，含后缀)，下载时作为响应的文件名。 */
+    /** 清理后的展示名称，下载时写入附件文件名。 */
     private String originalName;
 
     /** 磁盘存储文件名(随机字符串+原始后缀)，实际物理路径=存储根目录+本字段，与originalName解耦。 */
@@ -25,8 +25,11 @@ public class FileUpload {
     /** 文件大小(字节)。 */
     private Long fileSize;
 
-    /** 上传时的MIME类型，可能为null。 */
+    /** 历史媒体类型字段，下载响应不使用该值。 */
     private String contentType;
+
+    /** 文件专属下载令牌的 SHA-256 摘要；旧记录可为空。 */
+    private byte[] downloadTokenHash;
 
     /** {@link FileStatus} 中的一个取值。 */
     private String status;
@@ -73,6 +76,16 @@ public class FileUpload {
 
     public void setContentType(String contentType) {
         this.contentType = contentType;
+    }
+
+    /** 返回持久化的令牌摘要，供下载授权校验。 */
+    public byte[] getDownloadTokenHash() {
+        return downloadTokenHash;
+    }
+
+    /** 设置待持久化的摘要，明文令牌只在上传响应中返回。 */
+    public void setDownloadTokenHash(byte[] downloadTokenHash) {
+        this.downloadTokenHash = downloadTokenHash;
     }
 
     public String getStatus() {

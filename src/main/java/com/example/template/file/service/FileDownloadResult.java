@@ -3,11 +3,10 @@ package com.example.template.file.service;
 import org.springframework.core.io.Resource;
 
 /**
- * 下载服务的返回结果，携带Controller构造HTTP响应所需的文件资源、原始文件名和MIME类型。
+ * 携带控制器生成下载响应所需的安全资源和展示名。
  *
- * @param resource     磁盘上的文件资源
- * @param originalName 原始文件名，用于Content-Disposition
- * @param contentType  上传时记录的MIME类型，可能为null
+ * @param resource 打开时再次校验存储目录边界的文件资源
+ * @param originalName 清理后的展示文件名，用于 Content-Disposition
  */
-public record FileDownloadResult(Resource resource, String originalName, String contentType) {
+public record FileDownloadResult(Resource resource, String originalName) {
 }

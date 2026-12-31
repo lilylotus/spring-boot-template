@@ -23,11 +23,11 @@ final class BeanLifecycleDemo {
      * 返回已销毁的目标实例，供测试比较不同容器是否创建了不同对象。
      */
     static LifecycleDemoBean run(LifecycleTrace trace) {
-        try (var context = new AnnotationConfigApplicationContext()) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             // 仅为演示容器启用配置档案。注册阶段读取组件注解，实例由 refresh 阶段创建。
             context.getEnvironment().setActiveProfiles(DEMO_PROFILE);
             context.register(LifecycleDemoBean.class);
-            var definition = (AnnotatedBeanDefinition) context.getBeanDefinition(BEAN_NAME);
+            AnnotatedBeanDefinition definition = (AnnotatedBeanDefinition) context.getBeanDefinition(BEAN_NAME);
             trace.record(BEAN_NAME, "registerAnnotatedBean", "定义类型=" + definition.getClass().getSimpleName()
                     + "，类名=" + definition.getMetadata().getClassName()
                     + "，作用域=" + (definition.isSingleton() ? "singleton" : definition.getScope()));

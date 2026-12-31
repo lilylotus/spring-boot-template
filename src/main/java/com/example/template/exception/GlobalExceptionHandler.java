@@ -6,6 +6,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 import org.springframework.context.MessageSourceResolvable;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -187,7 +188,7 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 处理文件上传下载流程中可预期的业务异常，按异常自带的 HTTP 状态码返回。
+     * 按文件异常的 HTTP 状态码返回错误，并禁止缓存依赖下载令牌的结果。
      *
      * @param exception 文件存储业务异常
      * @return 异常自带状态码的统一错误响应
@@ -195,6 +196,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(FileStorageException.class)
     public ResponseEntity<RestResult<Void>> handleFileStorageException(FileStorageException exception) {
         return ResponseEntity.status(exception.getHttpStatus())
+            .cacheControl(CacheControl.noStore())
             .body(RestResultUtils.failure(exception.getHttpStatus().value(), exception.getMessage()));
     }
 
